@@ -282,7 +282,7 @@ def write_svfsiplus_xml(sim_dir, n_tsteps=5000, dt=0.001, mesh_complete='mesh-co
     start_saving_tstep.text = "1"
 
     incrememnt_restart = ET.SubElement(gensimparams, "Increment_in_saving_restart_files")
-    incrememnt_restart.text = "10"
+    incrememnt_restart.text = "200"
 
     convert_bin_vtk = ET.SubElement(gensimparams, "Convert_BIN_to_VTK_format")
     convert_bin_vtk.text = "0"
