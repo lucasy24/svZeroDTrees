@@ -307,11 +307,25 @@ def write_mpa_pressure_timeseries_csv(
     if root_id not in graph:
         raise ValueError(f"root_id {root_id} is not a valid connected centerline point")
 
-    resolved_bifurcation_id = (
-        int(bifurcation_id)
-        if bifurcation_id is not None
-        else _find_first_bifurcation(graph, root_id, line_incidence=line_incidence)
-    )
+    if bifurcation_id is not None:
+        resolved_bifurcation_id = int(bifurcation_id)
+    else:
+        try:
+            resolved_bifurcation_id = _find_first_bifurcation(
+                graph, root_id, line_incidence=line_incidence
+            )
+        except ValueError:
+            # Some VMTK centerlines encode the MPA trunk and daughter branches
+            # as disconnected line cells with duplicated coordinates instead of
+            # shared bifurcation point IDs. In that layout, use the distal end
+            # of the root-connected trunk segment as the MPA averaging endpoint.
+            root_component_dist, _ = _dijkstra(graph, root_id)
+            if not root_component_dist:
+                raise
+            resolved_bifurcation_id = max(
+                root_component_dist, key=lambda node_id: root_component_dist[node_id]
+            )
+
     dist, prev = _dijkstra(graph, root_id)
     if resolved_bifurcation_id not in dist:
         raise ValueError(

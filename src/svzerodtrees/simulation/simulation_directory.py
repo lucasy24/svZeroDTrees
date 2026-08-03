@@ -13,9 +13,11 @@ import pandas as pd
 import subprocess
 import shlex
 import shutil
+import warnings
 from .input_builders import *
 from ..tune_bcs.clinical_targets import ClinicalTargets
 from ..io.blocks import *
+from ..io.blocks.boundary_condition import resolve_coupled_impedance_kernel_steps
 from ..tune_bcs.assign_bcs import construct_impedance_trees
 from .input_builders.simulation_file import SimulationFile
 from ..microvasculature.structured_tree.structuredtree import StructuredTree
@@ -33,6 +35,58 @@ def _has_valid_external_solver_coupling_blocks(path):
         payload = json.load(ff)
     blocks = payload.get("external_solver_coupling_blocks")
     return isinstance(blocks, list) and len(blocks) > 0
+
+
+def _impedance_bcs_with_numeric_kernels(coupler):
+    bcs = getattr(coupler, "bcs", {}) or {}
+    impedance_bcs = [bc for bc in bcs.values() if getattr(bc, "type", None) == "IMPEDANCE"]
+    if not impedance_bcs:
+        return None
+
+    validated = []
+    for bc in impedance_bcs:
+        values = getattr(bc, "values", {}) or {}
+        z_values = values.get("z")
+        if z_values is None:
+            return None
+        try:
+            z_array = np.asarray(z_values, dtype=float)
+        except Exception:
+            return None
+        if z_array.size == 0 or not np.all(np.isfinite(z_array)):
+            return None
+        validated.append((bc, values, z_array))
+
+    return validated
+
+
+def _has_populated_impedance_kernels(coupler):
+    return _impedance_bcs_with_numeric_kernels(coupler) is not None
+
+
+def _resample_impedance_kernels_for_coupled_timing(coupler):
+    validated = _impedance_bcs_with_numeric_kernels(coupler)
+    if validated is None:
+        raise ValueError("explicit coupled-timing fallback requires populated IMPEDANCE kernels")
+
+    simparams = getattr(coupler, "simparams", None)
+    cardiac_period = getattr(simparams, "cardiac_period", None)
+    external_step_size = getattr(simparams, "external_step_size", None)
+    kernel_steps = resolve_coupled_impedance_kernel_steps(
+        cardiac_period=cardiac_period,
+        external_step_size=external_step_size,
+    )
+
+    for _bc, values, z_array in validated:
+        if z_array.size == kernel_steps:
+            continue
+        source_t = np.linspace(0.0, 1.0, z_array.size, endpoint=False)
+        source_t = np.append(source_t, 1.0)
+        source_z = np.append(z_array, z_array[0])
+        target_t = np.linspace(0.0, 1.0, kernel_steps, endpoint=False)
+        values["z"] = np.interp(target_t, source_t, source_z).tolist()
+
+    return kernel_steps
 
 
 def _normalise_execution_config(execution_config=None):
@@ -463,7 +517,19 @@ class SimulationDirectory:
                 self.svzerod_3Dcoupling.simparams.external_step_size = dt
                 if inflow_period is not None:
                     self.svzerod_3Dcoupling.simparams.cardiac_period = inflow_period
-                self.svzerod_3Dcoupling.regenerate_impedance_bcs_for_coupled_timing()
+                try:
+                    self.svzerod_3Dcoupling.regenerate_impedance_bcs_for_coupled_timing()
+                except FloatingPointError as exc:
+                    if not _has_populated_impedance_kernels(self.svzerod_3Dcoupling):
+                        raise
+                    kernel_steps = _resample_impedance_kernels_for_coupled_timing(
+                        self.svzerod_3Dcoupling
+                    )
+                    warnings.warn(
+                        "Preserving existing IMPEDANCE BC kernels after coupled-timing "
+                        f"regeneration failed and resampling them to {kernel_steps} steps: {exc}",
+                        RuntimeWarning,
+                    )
                 self.svzerod_3Dcoupling.to_json(self.svzerod_3Dcoupling.path)
                 if inflow_boundary_condition == "dirichlet":
                     if self.zerod_config is None:

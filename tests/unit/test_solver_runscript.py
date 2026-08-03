@@ -205,7 +205,7 @@ def test_write_files_preserves_explicit_threed_coupler(tmp_path: Path):
 
     class Coupler:
         path = str(coupling_path)
-        simparams = SimpleNamespace(external_step_size=None, cardiac_period=None)
+        simparams = SimpleNamespace(external_step_size=None, cardiac_period=0.8)
         coupling_blocks = {"OUTLET": SimpleNamespace(name="OUTLET")}
 
         def regenerate_impedance_bcs_for_coupled_timing(self):
@@ -260,6 +260,142 @@ def test_write_files_preserves_explicit_threed_coupler(tmp_path: Path):
     assert any(call[0] == "generate_inflow_file" for call in calls if isinstance(call, tuple))
 
 
+def test_write_files_preserves_explicit_coupler_when_impedance_regeneration_fails(tmp_path: Path):
+    coupling_path = tmp_path / "svzerod_3Dcoupling.json"
+    coupling_path.write_text("explicit", encoding="utf-8")
+    calls = []
+
+    class Coupler:
+        path = str(coupling_path)
+        simparams = SimpleNamespace(external_step_size=None, cardiac_period=0.8)
+        coupling_blocks = {"OUTLET": SimpleNamespace(name="OUTLET")}
+        bcs = {
+            "IMPEDANCE_0": SimpleNamespace(
+                type="IMPEDANCE",
+                values={"z": [1.0, 2.0, 3.0], "Pd": 12.0},
+            )
+        }
+
+        def regenerate_impedance_bcs_for_coupled_timing(self):
+            raise FloatingPointError("Non-finite Z_full at index 250")
+
+        def to_json(self, path):
+            kernel_len = len(self.bcs["IMPEDANCE_0"].values["z"])
+            Path(path).write_text(str(kernel_len), encoding="utf-8")
+
+    class ZeroDConfig:
+        def generate_inflow_file(self, simdir, period=None, n_tsteps=None):
+            calls.append(("generate_inflow_file", period, n_tsteps))
+            Path(simdir, "inflow.flow").write_text("flow", encoding="utf-8")
+
+    sim_dir = SimulationDirectory.__new__(SimulationDirectory)
+    sim_dir.path = str(tmp_path)
+    sim_dir.zerod_config = ZeroDConfig()
+    sim_dir.mesh_complete = SimpleNamespace()
+    sim_dir.svzerod_3Dcoupling = Coupler()
+    sim_dir.svFSIxml = SimpleNamespace(
+        is_written=False,
+        write=lambda *_args, **kwargs: calls.append(("write_xml", kwargs)),
+    )
+    sim_dir.solver_runscript = SimpleNamespace(
+        is_written=False,
+        write=lambda **kwargs: calls.append(("write_runscript", kwargs)),
+    )
+    sim_dir.convert_to_cm = False
+    sim_dir.mesh_scale_factor = 1.0
+    sim_dir.explicit_threed_coupler = True
+    sim_dir.check_files = lambda verbose=False: calls.append("check_files")
+
+    with pytest.warns(
+        RuntimeWarning,
+        match="Preserving existing IMPEDANCE BC kernels.*80 steps",
+    ):
+        sim_dir.write_files(
+            user_input=False,
+            sim_config={
+                "n_tsteps": 10,
+                "dt": 0.01,
+                "inflow_boundary_condition": "dirichlet",
+                "execution": {
+                    "mode": "slurm",
+                    "executable": "svmultiphysics",
+                },
+            },
+        )
+
+    assert coupling_path.read_text(encoding="utf-8") == "80"
+    assert len(sim_dir.svzerod_3Dcoupling.bcs["IMPEDANCE_0"].values["z"]) == 80
+    assert any(call[0] == "generate_inflow_file" for call in calls if isinstance(call, tuple))
+
+
+def test_write_files_resamples_generated_coupler_when_impedance_regeneration_fails(tmp_path: Path):
+    coupling_path = tmp_path / "svzerod_3Dcoupling.json"
+    calls = []
+
+    class Coupler:
+        path = str(coupling_path)
+        simparams = SimpleNamespace(external_step_size=None, cardiac_period=0.8)
+        coupling_blocks = {"OUTLET": SimpleNamespace(name="OUTLET")}
+        bcs = {
+            "IMPEDANCE_0": SimpleNamespace(
+                type="IMPEDANCE",
+                values={"z": [1.0, 2.0, 3.0], "Pd": 12.0},
+            )
+        }
+
+        def regenerate_impedance_bcs_for_coupled_timing(self):
+            raise FloatingPointError("Non-finite Z_full at index 250")
+
+        def to_json(self, path):
+            Path(path).write_text(str(len(self.bcs["IMPEDANCE_0"].values["z"])), encoding="utf-8")
+
+    class ZeroDConfig:
+        def generate_threed_coupler(self, *_args, **_kwargs):
+            calls.append("generate_threed_coupler")
+            return Coupler(), []
+
+        def generate_inflow_file(self, simdir, period=None, n_tsteps=None):
+            calls.append(("generate_inflow_file", period, n_tsteps))
+            Path(simdir, "inflow.flow").write_text("flow", encoding="utf-8")
+
+    sim_dir = SimulationDirectory.__new__(SimulationDirectory)
+    sim_dir.path = str(tmp_path)
+    sim_dir.zerod_config = ZeroDConfig()
+    sim_dir.mesh_complete = SimpleNamespace()
+    sim_dir.svzerod_3Dcoupling = Coupler()
+    sim_dir.svFSIxml = SimpleNamespace(
+        is_written=False,
+        write=lambda *_args, **kwargs: calls.append(("write_xml", kwargs)),
+    )
+    sim_dir.solver_runscript = SimpleNamespace(
+        is_written=False,
+        write=lambda **kwargs: calls.append(("write_runscript", kwargs)),
+    )
+    sim_dir.convert_to_cm = False
+    sim_dir.mesh_scale_factor = 1.0
+    sim_dir.explicit_threed_coupler = False
+    sim_dir.check_files = lambda verbose=False: calls.append("check_files")
+
+    with pytest.warns(
+        RuntimeWarning,
+        match="Preserving existing IMPEDANCE BC kernels.*80 steps",
+    ):
+        sim_dir.write_files(
+            user_input=False,
+            sim_config={
+                "n_tsteps": 10,
+                "dt": 0.01,
+                "inflow_boundary_condition": "dirichlet",
+                "execution": {
+                    "mode": "slurm",
+                    "executable": "svmultiphysics",
+                },
+            },
+        )
+
+    assert "generate_threed_coupler" in calls
+    assert coupling_path.read_text(encoding="utf-8") == "80"
+    assert len(sim_dir.svzerod_3Dcoupling.bcs["IMPEDANCE_0"].values["z"]) == 80
 def test_write_files_generates_canonical_coupler_from_tuned_source(tmp_path: Path):
     coupling_path = tmp_path / "svzerod_3Dcoupling.json"
     calls = []

@@ -42,7 +42,8 @@ def _attach_tree_metadata(tree, params, *, generation_mode, side, bc_names, outl
 
 def _mapping_key(value):
     stem = Path(str(value)).stem
-    return re.sub(r"[^a-z0-9]+", "", stem.lower())
+    parts = re.findall(r"[a-z0-9]+", stem.lower())
+    return "_".join(parts)
 
 
 def _outlet_bc_names(config_handler):

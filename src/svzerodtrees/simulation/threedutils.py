@@ -282,7 +282,7 @@ def write_svfsiplus_xml(sim_dir, n_tsteps=5000, dt=0.001, mesh_complete='mesh-co
     start_saving_tstep.text = "1"
 
     incrememnt_restart = ET.SubElement(gensimparams, "Increment_in_saving_restart_files")
-    incrememnt_restart.text = "10"
+    incrememnt_restart.text = "200"
 
     convert_bin_vtk = ET.SubElement(gensimparams, "Convert_BIN_to_VTK_format")
     convert_bin_vtk.text = "0"
@@ -624,7 +624,7 @@ def write_solver_inp(sim_dir, outlet_idxs, n_cycles, dt=.001):
 
     # Determine the number of time steps
     num_timesteps = int(math.ceil(n_cycles / dt))
-    steps_btw_restarts = int(round(1.0 / dt / 50.0))
+    steps_btw_restarts = 200
 
     with open(os.path.join(sim_dir, 'solver.inp'),'w') as solver_inp:
         solver_inp.write('Density: 1.06\n')
