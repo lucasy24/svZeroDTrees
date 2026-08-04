@@ -278,7 +278,7 @@ class Simulation:
             # need to create coupling config and add to preop/postop directories
             # build trees for LPA/RPA
             elif self.bc_type == 'rcr':
-                rcr_tuner = RCRTuner(reduced_config, self.preop_dir.mesh_complete.mesh_surfaces_dir, self.clinical_targets, rescale_inflow=run_steady, convert_to_cm=self.convert_to_cm, n_procs=24)
+                rcr_tuner = RCRTuner(reduced_config, self.preop_dir.mesh_complete.mesh_surfaces_dir, self.clinical_targets, rescale_inflow=run_steady, convert_to_cm=self.convert_to_cm, n_procs=24, tune_space=self.tune_space, inflow_path=self.inflow_path)
                 result = rcr_tuner.tune() # r_LPA, c_LPA, r_RPA, c_RPA = result.x
                 rcr_params = result.x.tolist()
                 write_rcr_params_csv(rcr_params, os.path.join(self.path, "optimized_rcr_params.csv"))

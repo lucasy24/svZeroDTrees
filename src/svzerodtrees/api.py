@@ -7,6 +7,7 @@ from .config import BaseConfig, PathsConfig, BCSConfig, TreesConfig, AdaptationC
 from .config import load_config
 from .simulation.simulation import Simulation
 from .io import ConfigHandler
+from .io.inflow_handler import Inflow
 from .tune_bcs.assign_bcs import assign_rcr_bcs, construct_impedance_trees
 from .tune_bcs.clinical_targets import ClinicalTargets
 from .tune_bcs.impedance_tuner import ImpedanceTuner
@@ -182,6 +183,9 @@ class TuneBCsWorkflow:
         reduced_config = ConfigHandler.from_json(paths.zerod_config, is_pulmonary=bcs.is_pulmonary)
         targets = ClinicalTargets.from_csv(paths.clinical_targets)
 
+        if paths.inflow is not None:
+            reduced_config.set_inflow(Inflow.periodic(path=paths.inflow, name="INFLOW"))
+
         if bcs.type == "impedance":
             if bcs.tune_space is None:
                 raise ValueError("bcs.tune_space is required for impedance tuning")
@@ -202,13 +206,18 @@ class TuneBCsWorkflow:
             tuner.tune(nm_iter=5)
             output_csv = os.path.join(paths.root, "optimized_params.csv")
         elif bcs.type == "rcr":
+            if bcs.tune_space is None:
+                raise ValueError("bcs.tune_space is required for RCR tuning")
             tuner = RCRTuner(
                 reduced_config,
                 paths.mesh_surfaces,
                 targets,
-                rescale_inflow=True,
+                bcs.tune_space,
+                rescale_inflow=False,
                 convert_to_cm=convert_to_cm,
+                log_file=os.path.join(paths.root, "rcr_optimization_history.csv"),
                 n_procs=24,
+                inflow_path=paths.inflow,
             )
             result = tuner.tune()
             output_csv = os.path.join(paths.root, "optimized_rcr_params.csv")

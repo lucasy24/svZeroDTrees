@@ -63,7 +63,7 @@ class PAConfig():
 
         self.simparams.number_of_cardiac_cycles = 5
 
-        self.simparams.output_all_cycles = False
+        self.simparams.output_all_cycles = True
 
         self.clinical_targets = clinical_targets
 

@@ -48,6 +48,18 @@ def _tune_space_with_xi() -> dict[str, list[dict[str, object]]]:
         ],
     }
 
+def _rcr_tune_space() -> dict[str, list[dict[str, object]]]:
+      return {
+          "free": [
+              {"name": "R_LPA", "init": 1000.0, "lb": 0.0, "ub": 1.0e6},
+              {"name": "C_LPA", "init": 1.0e-5, "lb": 1.0e-10, "ub": 1.0},
+              {"name": "R_RPA", "init": 1000.0, "lb": 0.0, "ub": 1.0e6},
+              {"name": "C_RPA", "init": 1.0e-5, "lb": 1.0e-10, "ub": 1.0},
+          ],
+          "fixed": [],
+          "tied": [],
+      }
+
 
 def _constant_tune_space() -> dict[str, list[dict[str, object]]]:
     return {
@@ -870,6 +882,7 @@ def test_run_rcr_tuning_for_iteration_contract(monkeypatch, tmp_path: Path):
             "n_procs": 12,
             "convert_to_cm": True,
             "rescale_inflow": True,
+            "tune_space": _rcr_tune_space(),
         },
     )
 
@@ -879,6 +892,9 @@ def test_run_rcr_tuning_for_iteration_contract(monkeypatch, tmp_path: Path):
     assert Path(result["tuned_zerod_config"]).exists()
     assert calls["tuner_kwargs"]["n_procs"] == 12
     assert calls["tuner_kwargs"]["convert_to_cm"] is True
+    assert calls["tuner_kwargs"]["rescale_inflow"] is True
+    free_names = [param.name for param in calls["tuner_kwargs"]["tune_space"].free]
+    assert free_names == [entry["name"] for entry in _rcr_tune_space()["free"]]
     assert calls["assign"]["mesh_path"] == str(mesh_surfaces)
     assert calls["assign"]["wedge_p"] == 12.0
     assert calls["assign"]["rcr_params"] == [100.0, 1.0e-5, 200.0, 2.0e-5]

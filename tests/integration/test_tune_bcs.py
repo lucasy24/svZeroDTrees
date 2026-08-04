@@ -114,6 +114,17 @@ def _build_pa_config(flow_profile):
         compliance_model=None,
     )
 
+def _make_rcr_tune_space() -> TuneSpace:
+      return TuneSpace(
+          free=[
+              FreeParam("R_LPA", init=1000.0, lb=0.0, ub=1.0e6),
+              FreeParam("C_LPA", init=1.0e-5, lb=1.0e-10, ub=1.0),
+              FreeParam("R_RPA", init=1000.0, lb=0.0, ub=1.0e6),
+              FreeParam("C_RPA", init=1.0e-5, lb=1.0e-10, ub=1.0),
+          ],
+          fixed=[],
+          tied=[],
+      )
 
 class DummyImpedancePAConfig:
     def __init__(self, clinical_targets):
@@ -214,6 +225,9 @@ class DummyRCRPAConfig:
 
     def plot_mpa(self, path=None):
         self.last_plot = path
+
+    def plot_outlets(self, path=None):
+        self.last_outlets_plot = path
 
 
 def _write_constant_inflow_csv(tmp_path, mean_flow):
@@ -1542,8 +1556,10 @@ def test_impedance_tuner_grid_search_init_selects_best_candidate(monkeypatch):
 
 
 def test_rcr_tuner_capacitance_penalty_detects_imbalance():
+    tune_space = _make_rcr_tune_space()
     tuner = RCRTuner(
         config_handler=SimpleNamespace(vessel_map={}),
+        tune_space=tune_space,
         mesh_surfaces_path="mesh",
         clinical_targets=ClinicalTargets(mpa_p=[30.0, 15.0, 22.0], rpa_split=0.5, wedge_p=12.0, q=5.0),
     )
@@ -1552,13 +1568,18 @@ def test_rcr_tuner_capacitance_penalty_detects_imbalance():
     assert tuner.capacitance_penalty(1.0, 3.0, ratio_max=2.0, penalty_scale=1.0) > 0.0
 
 
-def test_rcr_tuner_tune_runs_with_stubbed_pa_config(monkeypatch):
+def test_rcr_tuner_tune_runs_with_stubbed_pa_config(monkeypatch, tmp_path):
+    tune_space = _make_rcr_tune_space()
+    expected_x0, expected_bounds = tune_space.pack_init_and_bounds()
     clinical_targets = ClinicalTargets(mpa_p=[30.0, 15.0, 22.0], rpa_split=0.55, wedge_p=12.0, q=5.0)
     config_handler = SimpleNamespace(vessel_map={i: i for i in range(5)})
+    log_file = tmp_path / "rcr_optimization_history.csv"
     tuner = RCRTuner(
         config_handler=config_handler,
+        tune_space=tune_space,
         mesh_surfaces_path="mesh",
         clinical_targets=clinical_targets,
+        log_file=log_file,
     )
 
     monkeypatch.setattr(
@@ -1572,27 +1593,31 @@ def test_rcr_tuner_tune_runs_with_stubbed_pa_config(monkeypatch):
     )
     monkeypatch.setattr(rcr_module, "PAConfig", DummyRCRPAConfig)
 
-    class _DummyFile(io.StringIO):
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            self.close()
-
-    monkeypatch.setattr(builtins, "open", lambda *args, **kwargs: _DummyFile())
-
     captured = {}
 
-    def fake_minimize(fun, x0, **kwargs):
-        val = fun(np.array(x0))
+    def fake_differential_evolution(fun, bounds, **kwargs):
+        candidate = np.array(expected_x0, dtype=float)
+        val = fun(candidate)
+        captured["bounds"] = list(bounds)
+        captured["kwargs"] = kwargs
         captured["loss"] = val
-        return SimpleNamespace(x=np.array(x0, dtype=float), fun=val)
+        return SimpleNamespace(x=candidate, fun=val)
 
-    monkeypatch.setattr(rcr_module, "minimize", fake_minimize)
+    monkeypatch.setattr(rcr_module, "differential_evolution", fake_differential_evolution)
 
     result = tuner.tune()
 
+    assert captured["bounds"] == expected_bounds
+    assert captured["kwargs"]["workers"] == 1
+    assert captured["kwargs"]["polish"] is True
+    assert result.x.tolist() == expected_x0.tolist()
+
     instance = DummyRCRPAConfig.last_instance
+    assert instance.bcs["LPA_BC"].R == pytest.approx(expected_x0[0])
+    assert instance.bcs["LPA_BC"].C == pytest.approx(expected_x0[1])
+    assert instance.bcs["RPA_BC"].R == pytest.approx(expected_x0[2])
+    assert instance.bcs["RPA_BC"].C == pytest.approx(expected_x0[3])
+
     assert instance.init_called
     assert instance.sim_calls == 2
     assert instance.bcs["INFLOW"].Q == [5.0, 5.0]
@@ -1606,6 +1631,23 @@ def test_rcr_tuner_tune_runs_with_stubbed_pa_config(monkeypatch):
     expected = pressure_loss + flowsplit_loss + penalty
 
     assert captured["loss"] == pytest.approx(expected)
+
+    history = pd.read_csv(log_file)
+    assert history["event"].tolist() == ["objective", "final"]
+    assert history["status"].tolist() == ["ok", "ok"]
+    assert history["evaluation"].tolist() == [1, 1]
+    assert history["R_LPA"].tolist() == pytest.approx([expected_x0[0], expected_x0[0]])
+    assert history["C_LPA"].tolist() == pytest.approx([expected_x0[1], expected_x0[1]])
+    assert history["R_RPA"].tolist() == pytest.approx([expected_x0[2], expected_x0[2]])
+    assert history["C_RPA"].tolist() == pytest.approx([expected_x0[3], expected_x0[3]])
+    assert history["mpa_sys"].tolist() == pytest.approx([31.0, 31.0])
+    assert history["mpa_dia"].tolist() == pytest.approx([16.0, 16.0])
+    assert history["mpa_mean"].tolist() == pytest.approx([23.0, 23.0])
+    assert history["rpa_split"].tolist() == pytest.approx([0.60, 0.60])
+    assert history["pressure_loss"].tolist() == pytest.approx([pressure_loss, pressure_loss])
+    assert history["flow_split_loss"].tolist() == pytest.approx([flowsplit_loss, flowsplit_loss])
+    assert history["capacitance_loss"].tolist() == pytest.approx([penalty, penalty])
+    assert history["total_loss"].tolist() == pytest.approx([expected, expected])
 
 
 def test_assign_rcr_bcs_matches_caps_to_bc_names_instead_of_order(monkeypatch):
@@ -1684,10 +1726,12 @@ def test_assign_rcr_bcs_rejects_non_pulmonary_models():
 
 
 def test_rcr_tuner_rejects_non_pulmonary_models():
+    tune_space = _make_rcr_tune_space()
     tuner = RCRTuner(
         config_handler=SimpleNamespace(vessel_map={}),
         mesh_surfaces_path="mesh",
         clinical_targets=ClinicalTargets(mpa_p=[30.0, 15.0, 22.0], rpa_split=0.5, wedge_p=12.0, q=5.0),
+        tune_space=tune_space,
         is_pulmonary=False,
     )
 

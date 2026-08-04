@@ -32,6 +32,75 @@ def test_tune_bcs_workflow_requires_bcs_section():
         TuneBCsWorkflow.from_config(cfg).run()
 
 
+def test_tune_bcs_workflow_rcr_uses_explicit_inflow_csv(monkeypatch, tmp_path):
+    calls = {}
+
+    class DummyConfigHandler:
+        def __init__(self):
+            self.set_inflow_calls = []
+
+        def set_inflow(self, inflow, bc_name="INFLOW", threed_coupled=False):
+            self.set_inflow_calls.append((inflow, bc_name, threed_coupled))
+
+    config_handler = DummyConfigHandler()
+
+    monkeypatch.setattr(
+        "svzerodtrees.api.ConfigHandler",
+        SimpleNamespace(from_json=lambda *_args, **_kwargs: config_handler),
+    )
+    monkeypatch.setattr(
+        "svzerodtrees.api.ClinicalTargets",
+        SimpleNamespace(from_csv=lambda *_args, **_kwargs: SimpleNamespace()),
+    )
+
+    inflow_obj = SimpleNamespace(name="INFLOW")
+    monkeypatch.setattr(
+        "svzerodtrees.api.Inflow",
+        SimpleNamespace(periodic=lambda path, name="INFLOW": inflow_obj),
+    )
+
+    class DummyRCRTuner:
+        def __init__(self, *args, **kwargs):
+            calls["rcr_args"] = args
+            calls["rcr_kwargs"] = kwargs
+
+        def tune(self):
+            return SimpleNamespace(x=np.array([1.0, 2.0, 3.0, 4.0]))
+
+    monkeypatch.setattr("svzerodtrees.api.RCRTuner", DummyRCRTuner)
+
+    def fake_write_rcr_params_csv(params, output_csv):
+        calls["write_params"] = list(params)
+        calls["output_csv"] = output_csv
+
+    monkeypatch.setattr("svzerodtrees.api.write_rcr_params_csv", fake_write_rcr_params_csv)
+
+    inflow_csv = tmp_path / "inflow.csv"
+    inflow_csv.write_text("t,q\n0.0,1.0\n1.0,1.0\n", encoding="utf-8")
+
+    cfg = SimpleNamespace(
+        paths=SimpleNamespace(
+            root=str(tmp_path),
+            zerod_config=str(tmp_path / "model.json"),
+            clinical_targets=str(tmp_path / "targets.csv"),
+            mesh_surfaces=str(tmp_path / "mesh-surfaces"),
+            inflow=str(inflow_csv),
+        ),
+        bcs=SimpleNamespace(type="rcr", tune_space=SimpleNamespace(), is_pulmonary=True, compliance_model="constant"),
+        threed=None,
+    )
+
+    result = TuneBCsWorkflow.from_config(cfg).run()
+
+    assert result == {
+        "status": "ok",
+        "optimized_params": str(tmp_path / "optimized_rcr_params.csv"),
+    }
+    assert config_handler.set_inflow_calls == [(inflow_obj, "INFLOW", False)]
+    assert calls["rcr_kwargs"]["inflow_path"] == str(inflow_csv)
+    assert calls["write_params"] == [1.0, 2.0, 3.0, 4.0]
+
+
 def test_construct_trees_workflow_requires_tree_section():
     cfg = SimpleNamespace(
         paths=SimpleNamespace(

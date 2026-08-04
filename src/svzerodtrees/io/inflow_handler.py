@@ -560,17 +560,25 @@ class Inflow():
 
         else:
             if path.endswith('.csv'):
-                inflow = pd.read_csv(path)
+                inflow = pd.read_csv(path, header=None)
+                if len(inflow.columns) >= 2:
+                    first_t = str(inflow.iloc[0, 0]).strip().lower()
+                    first_q = str(inflow.iloc[0, 1]).strip().lower()
+                    if first_t in {"t", "time"} and first_q in {"q", "flow", "flowrate"}:
+                        inflow = inflow.iloc[1:].reset_index(drop=True)
             else:
                 inflow = pd.read_table(path, sep=r'\s+', header=None)
             if len(inflow.columns) == 2:
                 # we have both flowrate and time in this file
                 inflow.rename(columns={0: 't', 1: 'q'}, inplace=True)
+                inflow['t'] = pd.to_numeric(inflow['t'])
+                inflow['q'] = pd.to_numeric(inflow['q'])
 
-                t_per = inflow.t.max()
+                t_per = inflow['t'].max()
             else:
                 # we only have the flowrate and need to make the time array
                 inflow.rename(columns={0: 'q'}, inplace=True)
+                inflow['q'] = pd.to_numeric(inflow['q'])
                 inflow['t'] = np.linspace(0, t_per, len(inflow.q))
             
             if flip_sign:

@@ -309,6 +309,11 @@ def _resolve_impedance_config(
 def _resolve_rcr_config(
     config: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
+    if config is None or config.get("tune_space") is None:
+        raise ValueError(
+            "RCR tuning config must include explicit tune_space with keys "
+            "free, fixed, and tied"
+        )
     merged = dict(DEFAULT_RCR_TUNING_CONFIG)
     if config is not None:
         for key, value in config.items():
@@ -324,6 +329,7 @@ def _resolve_rcr_config(
     merged["n_procs"] = int(merged["n_procs"])
     merged["rescale_inflow"] = bool(merged["rescale_inflow"])
     merged["convert_to_cm"] = bool(merged["convert_to_cm"])
+    merged["tune_space"] = _normalize_tune_space_config(merged.get("tune_space"))
     if merged["n_procs"] <= 0:
         raise ValueError("RCR tuning n_procs must be > 0")
     return merged
@@ -845,13 +851,14 @@ def run_rcr_tuning_for_iteration(
 
     with _pushd(output_dir):
         reduced_config = ConfigHandler.from_json(str(seed_config_path), is_pulmonary=True)
+        tune_space = _build_tune_space_from_config(tuning["tune_space"])
         tuner = RCRTuner(
             reduced_config,
             str(mesh_surfaces_path),
             targets,
             rescale_inflow=bool(tuning["rescale_inflow"]),
             n_procs=int(tuning["n_procs"]),
-            convert_to_cm=bool(tuning["convert_to_cm"]),
+            convert_to_cm=bool(tuning["convert_to_cm"]), tune_space=tune_space,
         )
         result = tuner.tune()
         optimized_csv = output_dir / OPTIMIZED_RCR_PARAMS_FILENAME
