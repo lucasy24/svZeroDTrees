@@ -26,6 +26,7 @@ from svzerodtrees.simulation.threedutils import get_pa_outlet_scale, vtp_info
 from svzerodtrees.tune_bcs.assign_bcs import (
     assign_rcr_bcs,
     construct_impedance_trees,
+    summarize_assigned_rcr_bcs,
     validate_cap_to_bc_mapping,
 )
 from svzerodtrees.tune_bcs.clinical_targets import ClinicalTargets
@@ -60,10 +61,13 @@ DEFAULT_IMPEDANCE_TUNING_CONFIG: dict[str, Any] = {
     "tuning_model": "rri",
 }
 DEFAULT_RCR_TUNING_CONFIG: dict[str, Any] = {
-    "solver": "Nelder-Mead",
+    "solver": "Differential-Evolution",
     "n_procs": 24,
     "rescale_inflow": True,
     "convert_to_cm": False,
+    "tol": 0.01,
+    "log_file": None,
+    "rcr_proximal_fraction": 0.1,
 }
 
 OPTIMIZED_PARAMS_FILENAME = "optimized_params.csv"
@@ -323,15 +327,23 @@ def _resolve_rcr_config(
     solver = str(merged.get("solver", "")).strip()
     if not solver:
         raise ValueError("RCR tuning solver cannot be empty")
-    if solver != "Nelder-Mead":
-        raise ValueError("RCR tuning currently supports solver='Nelder-Mead' only")
-    merged["solver"] = solver
+    solver_key = solver.lower().replace("_", "-")
+    if solver_key not in {"differential-evolution", "de"}:
+        raise ValueError("RCR tuning currently supports solver='Differential-Evolution' only")
+    merged["solver"] = "Differential-Evolution"
     merged["n_procs"] = int(merged["n_procs"])
+    merged["tol"] = float(merged["tol"])
     merged["rescale_inflow"] = bool(merged["rescale_inflow"])
     merged["convert_to_cm"] = bool(merged["convert_to_cm"])
     merged["tune_space"] = _normalize_tune_space_config(merged.get("tune_space"))
+    merged["log_file"] = str(merged["log_file"]).strip() if merged.get("log_file") else None
+    merged["rcr_proximal_fraction"] = float(merged["rcr_proximal_fraction"])
     if merged["n_procs"] <= 0:
         raise ValueError("RCR tuning n_procs must be > 0")
+    if merged["tol"] <= 0.0:
+        raise ValueError("RCR tuning tol must be > 0")
+    if not (0.0 < merged["rcr_proximal_fraction"] < 1.0):
+        raise ValueError("RCR tuning rcr_proximal_fraction must satisfy 0 < x < 1")
     return merged
 
 
@@ -856,23 +868,35 @@ def run_rcr_tuning_for_iteration(
             reduced_config,
             str(mesh_surfaces_path),
             targets,
+            tune_space=tune_space,
             rescale_inflow=bool(tuning["rescale_inflow"]),
             n_procs=int(tuning["n_procs"]),
-            convert_to_cm=bool(tuning["convert_to_cm"]), tune_space=tune_space,
+            tol=float(tuning["tol"]),
+            convert_to_cm=bool(tuning["convert_to_cm"]),
+            log_file=str(output_dir / "rcr_optimization_history.csv") if tuning["log_file"] is None else str(tuning["log_file"]),
+            solver=str(tuning["solver"]),
+            rp_proximal_fraction=float(tuning["rcr_proximal_fraction"]),
+            inflow_path=str(inflow_path) if inflow_path is not None else None,
         )
         result = tuner.tune()
         optimized_csv = output_dir / OPTIMIZED_RCR_PARAMS_FILENAME
         write_rcr_params_csv(result.x, optimized_csv)
 
         tuned_config = ConfigHandler.from_json(str(seed_config_path), is_pulmonary=True)
-        assign_rcr_bcs(
+        assignment_summary = assign_rcr_bcs(
             tuned_config,
             str(mesh_surfaces_path),
             targets.wedge_p,
             [float(value) for value in np.asarray(result.x, dtype=float).tolist()],
             convert_to_cm=bool(tuning["convert_to_cm"]),
             is_pulmonary=True,
+            rp_proximal_fraction=float(tuning["rcr_proximal_fraction"]),
         )
+        if isinstance(assignment_summary, dict):
+            (output_dir / "rcr_assignment_summary.json").write_text(
+                json.dumps(assignment_summary, indent=2),
+                encoding="utf-8",
+            )
         tuned_zerod_config = output_dir / tuned_config_name
         tuned_config.to_json(str(tuned_zerod_config))
 

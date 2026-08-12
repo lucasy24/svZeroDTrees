@@ -9,6 +9,7 @@ from ..io.blocks import BoundaryCondition
 utils for tuning bcs
 '''
 
+
 def plot_optimization_progress(fun, save=False, path=None):
     '''
     plot optimization progress by objective function value
@@ -44,6 +45,7 @@ def log_optimization_results(log_file, result, name: str=None):
     write_to_log(log_file, "     Number of iterations: " + str(result.nit) + "\n")
 
 
+
 def get_pressure(result_array, branch, convert_to_mmHg=False):
     '''
     get the time series, systolic, diastolic and mean pressure for a given branch
@@ -61,22 +63,26 @@ def get_pressure(result_array, branch, convert_to_mmHg=False):
     if convert_to_mmHg:
         pressures = np.array(pressures) / 1333.22
 
-    systolic_p = np.min(pressures)
-    diastolic_p = np.max(pressures)
+    systolic_p = np.max(pressures)
+    diastolic_p = np.min(pressures)
     mean_p = np.mean(pressures)
 
     return pressures, systolic_p, diastolic_p, mean_p
 
 
-def generate_outlet_rcr(resistance: float, capacitance: float, wedge_p: float, name: str):
+
+def generate_outlet_rcr(resistance: float, capacitance: float, wedge_p: float, name: str, rp_proximal_fraction: float = 0.1):
+    rp_fraction = float(rp_proximal_fraction)
+    if not (0.0 < rp_fraction < 1.0):
+        raise ValueError('rp_proximal_fraction must satisfy 0 < x < 1')
 
     return BoundaryCondition.from_config({
                     "bc_name": name,
                     "bc_type": "RCR",
                     "bc_values": {
-                        "Rp": resistance* 0.1,
+                        "Rp": resistance * rp_fraction,
                         "C": capacitance,
-                        "Rd": resistance * 0.9,
+                        "Rd": resistance * (1.0 - rp_fraction),
                         "Pd": wedge_p
                     }
                 })

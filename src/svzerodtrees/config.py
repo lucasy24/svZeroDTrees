@@ -34,6 +34,14 @@ class BCSConfig:
     tune_space: Optional[TuneSpace] = None
     is_pulmonary: bool = True
     rcr_params: Optional[List[float]] = None
+    solver: Optional[str] = None
+    rescale_inflow: Optional[bool] = None
+    n_procs: Optional[int] = None
+    tol: Optional[float] = None
+    convert_to_cm: Optional[bool] = None
+    log_file: Optional[str] = None
+    inflow_path: Optional[str] = None
+    rcr_proximal_fraction: Optional[float] = None
 
 
 @dataclass
@@ -824,13 +832,39 @@ def load_config(path: str) -> BaseConfig:
     bcs = None
     if raw.get("bcs") is not None:
         data = raw["bcs"]
-        _ensure_keys(data, ["type", "compliance_model", "tune_space", "is_pulmonary", "rcr_params"], "bcs")
+        _ensure_keys(
+            data,
+            [
+                "type",
+                "compliance_model",
+                "tune_space",
+                "is_pulmonary",
+                "rcr_params",
+                "solver",
+                "rescale_inflow",
+                "n_procs",
+                "tol",
+                "convert_to_cm",
+                "log_file",
+                "inflow_path",
+                "rcr_proximal_fraction",
+            ],
+            "bcs",
+        )
         bcs = BCSConfig(
             type=data["type"],
             compliance_model=data.get("compliance_model", "constant"),
             tune_space=_parse_tune_space(data.get("tune_space")),
             is_pulmonary=bool(data.get("is_pulmonary", True)),
             rcr_params=data.get("rcr_params"),
+            solver=(str(data["solver"]).strip() if data.get("solver") is not None else None),
+            rescale_inflow=(bool(data["rescale_inflow"]) if data.get("rescale_inflow") is not None else None),
+            n_procs=(int(data["n_procs"]) if data.get("n_procs") is not None else None),
+            tol=(float(data["tol"]) if data.get("tol") is not None else None),
+            convert_to_cm=(bool(data["convert_to_cm"]) if data.get("convert_to_cm") is not None else None),
+            log_file=(_resolve_path(paths.root, data.get("log_file")) if data.get("log_file") else None),
+            inflow_path=(_resolve_path(paths.root, data.get("inflow_path")) if data.get("inflow_path") else None),
+            rcr_proximal_fraction=(float(data["rcr_proximal_fraction"]) if data.get("rcr_proximal_fraction") is not None else None),
         )
 
     trees = None

@@ -665,8 +665,10 @@ class BoundaryCondition():
             self._R = new_R
             self.values['R'] = new_R
         if self.type == 'RCR':
-            self._Rp = 0.1 * new_R
-            self._Rd = 0.9 * new_R
+            total = self._Rp + self._Rd
+            rp_fraction = (self._Rp / total) if total not in (0, 0.0) else 0.1
+            self._Rp = rp_fraction * new_R
+            self._Rd = (1.0 - rp_fraction) * new_R
             self.values['Rp'] = self._Rp
             self.values['Rd'] = self._Rd
     

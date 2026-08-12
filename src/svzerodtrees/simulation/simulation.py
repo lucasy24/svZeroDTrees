@@ -103,7 +103,8 @@ class Simulation:
                  solver_paths=None,
                  optimized=False, 
                  inflow_path=None,
-                 execution_config=None):
+                 execution_config=None,
+                 bc_tuning_options=None):
         
         self.path = os.path.abspath(path)
 
@@ -129,6 +130,7 @@ class Simulation:
         self.steady_dir = os.path.join(self.path, steady_dir)
         self.compliance_model = compliance_model.lower()
         self.execution_config = _normalise_execution_config(execution_config)
+        self.bc_tuning_options = dict(bc_tuning_options or {})
         if self.execution_config["mode"] not in {"local", "slurm"}:
             raise ValueError("execution_config.mode must be one of local|slurm")
 
@@ -266,19 +268,32 @@ class Simulation:
                                                  self.preop_dir.mesh_complete.mesh_surfaces_dir, 
                                                  self.clinical_targets, 
                                                  self.tune_space,
-                                                 rescale_inflow=run_steady, 
-                                                 convert_to_cm=self.convert_to_cm, 
+                                                 rescale_inflow=bool(self.bc_tuning_options.get('rescale_inflow', True)), 
+                                                 convert_to_cm=bool(self.bc_tuning_options.get('convert_to_cm', self.convert_to_cm)), 
                                                  compliance_model=self.compliance_model,
-                                                 solver='Nelder-Mead',
+                                                 solver=str(self.bc_tuning_options.get('solver', 'Nelder-Mead')),
                                                  grid_search_init=True,
-                                                 log_file=os.path.join(self.path, 'stree_impedance_optimization.log'),
-                                                 n_procs=24,
+                                                 log_file=str(self.bc_tuning_options.get('log_file', os.path.join(self.path, 'stree_impedance_optimization.log'))),
+                                                 n_procs=int(self.bc_tuning_options.get('n_procs', 24)),
                                                  inflow_path=self.inflow_path)
                 impedance_tuner.tune(nm_iter=5)
             # need to create coupling config and add to preop/postop directories
             # build trees for LPA/RPA
             elif self.bc_type == 'rcr':
-                rcr_tuner = RCRTuner(reduced_config, self.preop_dir.mesh_complete.mesh_surfaces_dir, self.clinical_targets, rescale_inflow=run_steady, convert_to_cm=self.convert_to_cm, n_procs=24, tune_space=self.tune_space, inflow_path=self.inflow_path)
+                rcr_tuner = RCRTuner(
+                    reduced_config,
+                    self.preop_dir.mesh_complete.mesh_surfaces_dir,
+                    self.clinical_targets,
+                    tune_space=self.tune_space,
+                    rescale_inflow=bool(self.bc_tuning_options.get('rescale_inflow', True)),
+                    convert_to_cm=bool(self.bc_tuning_options.get('convert_to_cm', self.convert_to_cm)),
+                    n_procs=int(self.bc_tuning_options.get('n_procs', 24)),
+                    tol=float(self.bc_tuning_options.get('tol', 0.01)),
+                    solver=str(self.bc_tuning_options.get('solver', 'Differential-Evolution')),
+                    log_file=str(self.bc_tuning_options.get('log_file', os.path.join(self.path, 'rcr_optimization_history.csv'))),
+                    rp_proximal_fraction=float(self.bc_tuning_options.get('rcr_proximal_fraction', 0.1)),
+                    inflow_path=self.inflow_path,
+                )
                 result = rcr_tuner.tune() # r_LPA, c_LPA, r_RPA, c_RPA = result.x
                 rcr_params = result.x.tolist()
                 write_rcr_params_csv(rcr_params, os.path.join(self.path, "optimized_rcr_params.csv"))
@@ -341,8 +356,9 @@ class Simulation:
                                self.preop_dir.mesh_complete.mesh_surfaces_dir, 
                                self.clinical_targets.wedge_p, 
                                rcr_params, 
-                               convert_to_cm=self.convert_to_cm, 
-                               is_pulmonary=True)
+                               convert_to_cm=bool(self.bc_tuning_options.get('convert_to_cm', self.convert_to_cm)), 
+                               is_pulmonary=True,
+                               rp_proximal_fraction=float(self.bc_tuning_options.get('rcr_proximal_fraction', 0.1)))
 
             # if is fontan, add the fontan inflows
             if self.is_fontan:

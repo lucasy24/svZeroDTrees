@@ -387,12 +387,85 @@ def construct_impedance_trees(config_handler,
             )
 
 
+def _validate_rp_proximal_fraction(rp_proximal_fraction: float) -> float:
+    value = float(rp_proximal_fraction)
+    if not (0.0 < value < 1.0):
+        raise ValueError("rp_proximal_fraction must satisfy 0 < x < 1")
+    return value
+
+
+
+def summarize_assigned_rcr_bcs(
+    config_handler,
+    mesh_surfaces_path,
+    convert_to_cm=False,
+    is_pulmonary=True,
+    rp_proximal_fraction=0.1,
+):
+    if not is_pulmonary:
+        raise ValueError("summarize_assigned_rcr_bcs currently supports pulmonary LPA/RPA models only")
+
+    rp_fraction = _validate_rp_proximal_fraction(rp_proximal_fraction)
+    rpa_info, lpa_info, _ = vtp_info(mesh_surfaces_path, convert_to_cm=convert_to_cm, pulmonary=True)
+    cap_info = lpa_info | rpa_info
+    summary = {
+        "rp_proximal_fraction": rp_fraction,
+        "sides": {
+            "lpa": {"R_eq": 0.0, "C_eq": 0.0, "outlets": []},
+            "rpa": {"R_eq": 0.0, "C_eq": 0.0, "outlets": []},
+        },
+    }
+
+    try:
+        cap_to_bc = resolve_cap_to_bc_mapping(
+            config_handler,
+            cap_info,
+            bc_prefix="RCR",
+            allow_ordered_outlet_mapping=True,
+        )
+    except Exception:
+        cap_to_bc = {}
+
+    if getattr(config_handler, "bcs", None) is None:
+        return summary
+
+    for cap_name, area in cap_info.items():
+        bc_name = cap_to_bc.get(cap_name)
+        if bc_name is None or bc_name not in config_handler.bcs:
+            continue
+        bc = config_handler.bcs[bc_name]
+        side = "lpa" if "lpa" in cap_name.lower() else "rpa"
+        total_resistance = float(bc.R)
+        summary["sides"][side]["C_eq"] += float(bc.C)
+        summary["sides"][side]["outlets"].append(
+            {
+                "cap_name": cap_name,
+                "bc_name": bc_name,
+                "area": float(area),
+                "Rp": float(bc.Rp),
+                "Rd": float(bc.Rd),
+                "R": total_resistance,
+                "C": float(bc.C),
+            }
+        )
+
+    for side_data in summary["sides"].values():
+        inv_total = 0.0
+        for outlet in side_data["outlets"]:
+            inv_total += 1.0 / float(outlet["R"])
+        side_data["R_eq"] = (1.0 / inv_total) if inv_total > 0.0 else float("inf")
+
+    return summary
+
+
+
 def assign_rcr_bcs(config_handler, 
                    mesh_surfaces_path, 
                    wedge_pressure,
                    rcr_params,
                    convert_to_cm=False, 
-                   is_pulmonary=True):
+                   is_pulmonary=True,
+                   rp_proximal_fraction=0.1):
     """ Assign RCR boundary conditions to the model based on the provided parameters.
 
     Args:
@@ -408,6 +481,8 @@ def assign_rcr_bcs(config_handler,
     if not is_pulmonary:
         raise ValueError("assign_rcr_bcs currently supports pulmonary LPA/RPA models only")
 
+    rp_fraction = _validate_rp_proximal_fraction(rp_proximal_fraction)
+
     # get outlet areas
     rpa_info, lpa_info, inflow_info = vtp_info(mesh_surfaces_path, convert_to_cm=convert_to_cm, pulmonary=True)
     cap_info = lpa_info | rpa_info
@@ -417,24 +492,54 @@ def assign_rcr_bcs(config_handler,
     rpa_total_area = np.sum(np.array(list(rpa_info.values())))
     cap_to_bc = resolve_cap_to_bc_mapping(config_handler, cap_info, bc_prefix="RCR")
 
-    # build a unique tree for each outlet
+    summary = {
+        "rp_proximal_fraction": rp_fraction,
+        "sides": {
+            "lpa": {"R_eq": 0.0, "C_eq": 0.0, "outlets": []},
+            "rpa": {"R_eq": 0.0, "C_eq": 0.0, "outlets": []},
+        },
+    }
+
+    # build a unique RCR BC for each outlet
     for idx, (cap_name, area) in enumerate(cap_info.items()):
 
         if 'lpa' in cap_name.lower():
             print(f'creating RCR BC for LPA with parameters: {rcr_params[:2]}')
             resistance, capacitance = rcr_params[:2]
             adjusted_resistance = resistance * (lpa_total_area / area)
-            # create BC object
-            rcr_bc = generate_outlet_rcr(adjusted_resistance, capacitance, wedge_pressure * 1333.2, f'RCR_{idx}')
+            adjusted_capacitance = capacitance * (area / lpa_total_area)
+            side = 'lpa'
+            rcr_bc = generate_outlet_rcr(adjusted_resistance, adjusted_capacitance, wedge_pressure * 1333.2, f'RCR_{idx}', rp_proximal_fraction=rp_fraction)
         elif 'rpa' in cap_name.lower():
             print(f'creating RCR BC for RPA with parameters: {rcr_params[2:]}')
             resistance, capacitance = rcr_params[2:]
             adjusted_resistance = resistance * (rpa_total_area / area)
-            # create BC object
-            rcr_bc = generate_outlet_rcr(adjusted_resistance, capacitance, wedge_pressure * 1333.2, f'RCR_{idx}')
+            adjusted_capacitance = capacitance * (area / rpa_total_area)
+            side = 'rpa'
+            rcr_bc = generate_outlet_rcr(adjusted_resistance, adjusted_capacitance, wedge_pressure * 1333.2, f'RCR_{idx}', rp_proximal_fraction=rp_fraction)
         else:
             raise ValueError('cap name not recognized')
 
         bc_name = cap_to_bc[cap_name]
-
         config_handler.bcs[bc_name] = rcr_bc
+        total_resistance = float(rcr_bc.R)
+        summary['sides'][side]['C_eq'] += float(rcr_bc.C)
+        summary['sides'][side]['outlets'].append(
+            {
+                'cap_name': cap_name,
+                'bc_name': bc_name,
+                'area': float(area),
+                'Rp': float(rcr_bc.Rp),
+                'Rd': float(rcr_bc.Rd),
+                'R': total_resistance,
+                'C': float(rcr_bc.C),
+            }
+        )
+
+    for side_data in summary['sides'].values():
+        inv_total = 0.0
+        for outlet in side_data['outlets']:
+            inv_total += 1.0 / float(outlet['R'])
+        side_data['R_eq'] = (1.0 / inv_total) if inv_total > 0.0 else float('inf')
+
+    return summary

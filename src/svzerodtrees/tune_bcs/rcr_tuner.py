@@ -4,10 +4,10 @@ import os
 from .base import BoundaryConditionTuner
 import numpy as np
 from scipy.optimize import differential_evolution
-from ..simulation.threedutils import vtp_info
+from ..simulation.threedutils import pa_outlet_scale_from_branch_counts, vtp_info
 from ..tune_bcs.tune_space import TuneSpace
-from ..tune_bcs.pa_config import PAConfig  # assuming your project structure
-from ..io.inflow_handler import Inflow
+from ..tune_bcs.pa_config import PAConfig
+from ..io.inflow_handler import Inflow, mean_flow_from_path
 
 
 def write_rcr_params_csv(params, output_csv):
@@ -31,6 +31,12 @@ RCR_HISTORY_FIELDS = [
     "event",
     "status",
     "error",
+    "solver",
+    "source_inflow_path",
+    "rescale_inflow",
+    "source_cardiac_output",
+    "tuned_cardiac_output",
+    "rp_proximal_fraction",
     "R_LPA",
     "C_LPA",
     "R_RPA",
@@ -48,20 +54,41 @@ RCR_HISTORY_FIELDS = [
 
 class RCRTuner(BoundaryConditionTuner):
     def __init__(self, config_handler, mesh_surfaces_path, clinical_targets,
-                 tune_space: TuneSpace, rescale_inflow=True, n_procs=24, tol=0.01,
+                 tune_space: TuneSpace, rescale_inflow=False, n_procs=24, tol=0.01,
                  is_pulmonary=True, convert_to_cm=True,
-                 log_file=None, inflow_path=None):
+                 log_file=None, inflow_path=None, solver="Differential-Evolution",
+                 rp_proximal_fraction=0.1):
         super().__init__(config_handler, mesh_surfaces_path, clinical_targets, tune_space=tune_space)
-        self.rescale_inflow = rescale_inflow
-        self.n_procs = n_procs
-        self.tol = tol
+        self.rescale_inflow = bool(rescale_inflow)
+        self.n_procs = int(n_procs)
+        self.tol = float(tol)
         self.is_pulmonary = is_pulmonary
         self.convert_to_cm = convert_to_cm
         self.log_file = log_file
         self.inflow_path = os.path.abspath(inflow_path) if inflow_path is not None else None
+        self.solver = self._normalize_solver(solver)
+        self.rp_proximal_fraction = self._validate_rp_proximal_fraction(rp_proximal_fraction)
         self._source_inflow = None
         self.tune_space = tune_space
         self._evaluation = 0
+        self._source_cardiac_output = None
+        self._tuned_cardiac_output = None
+        self._outlet_scale = None
+
+    @staticmethod
+    def _normalize_solver(solver: str) -> str:
+        value = str(solver).strip()
+        key = value.lower().replace("_", "-")
+        if key in {"differential-evolution", "de"}:
+            return "Differential-Evolution"
+        raise ValueError("RCRTuner currently supports solver='Differential-Evolution' only")
+
+    @staticmethod
+    def _validate_rp_proximal_fraction(rp_proximal_fraction: float) -> float:
+        value = float(rp_proximal_fraction)
+        if not (0.0 < value < 1.0):
+            raise ValueError("rp_proximal_fraction must satisfy 0 < x < 1")
+        return value
 
     def _initialize_log(self):
         if not self.log_file:
@@ -75,6 +102,33 @@ class RCRTuner(BoundaryConditionTuner):
         with open(log_path, "w", newline="", encoding="utf-8") as handle:
             writer = csv.DictWriter(handle, fieldnames=RCR_HISTORY_FIELDS)
             writer.writeheader()
+
+    @staticmethod
+    def _compute_boundary_condition_mean_flow(inflow_bc) -> float:
+        flow = np.asarray(inflow_bc.Q, dtype=float)
+        return float(np.mean(flow))
+
+    def _resolve_expected_snapshot_cardiac_output(self, inflow_bc) -> float:
+        if self.inflow_path is not None:
+            cardiac_output = mean_flow_from_path(self.inflow_path)
+        elif not self.rescale_inflow:
+            cardiac_output = self._compute_boundary_condition_mean_flow(inflow_bc)
+        else:
+            raise ValueError(
+                "rescale_inflow=True requires inflow_path so snapshot scaling uses "
+                "the patient inflow.csv mean flow as the source of truth"
+            )
+        self._source_cardiac_output = float(cardiac_output)
+        if not self.rescale_inflow:
+            return self._source_cardiac_output
+        if self._outlet_scale is None or not np.isfinite(self._outlet_scale) or self._outlet_scale <= 0.0:
+            raise ValueError(f"invalid pulmonary outlet scale for inflow rescaling: {self._outlet_scale}")
+        return self._source_cardiac_output / self._outlet_scale
+
+    def _set_rcr_split(self, bc):
+        total = float(bc.R)
+        bc.Rp = self.rp_proximal_fraction * total
+        bc.Rd = (1.0 - self.rp_proximal_fraction) * total
 
     def _compute_losses(self, pa_config, resolved):
         weights = np.array([1.5, 1, 1.2]) if self.clinical_targets.mpa_p[1] >= self.clinical_targets.wedge_p else np.array([1, 0, 1])
@@ -96,6 +150,12 @@ class RCRTuner(BoundaryConditionTuner):
                 "event": event,
                 "status": status,
                 "error": error,
+                "solver": self.solver,
+                "source_inflow_path": self.inflow_path or "",
+                "rescale_inflow": self.rescale_inflow,
+                "source_cardiac_output": self._source_cardiac_output,
+                "tuned_cardiac_output": self._tuned_cardiac_output,
+                "rp_proximal_fraction": self.rp_proximal_fraction,
                 "R_LPA": resolved.get("R_LPA", ""),
                 "C_LPA": resolved.get("C_LPA", ""),
                 "R_RPA": resolved.get("R_RPA", ""),
@@ -134,16 +194,15 @@ class RCRTuner(BoundaryConditionTuner):
             inflow_bc.t = original_t
 
     def tune(self):
-        # --- Geometry and Model Checks ---
         if not self.is_pulmonary:
             raise ValueError("RCRTuner currently supports pulmonary LPA/RPA models only")
-        rpa_info, lpa_info, inflow_info = vtp_info(self.mesh_surfaces_path, convert_to_cm=self.convert_to_cm, pulmonary=True)
+        rpa_info, lpa_info, _ = vtp_info(self.mesh_surfaces_path, convert_to_cm=self.convert_to_cm, pulmonary=True)
+        self._outlet_scale = float(pa_outlet_scale_from_branch_counts(len(lpa_info), len(rpa_info)))
 
         if self.inflow_path is not None:
             self._source_inflow = Inflow.periodic(path=self.inflow_path, name="INFLOW")
             self.config_handler.set_inflow(self._source_inflow)
 
-        # --- Configuration Setup ---
         if len(self.config_handler.vessel_map.values()) == 5:
             pa_config = PAConfig.from_pa_config(self.config_handler, self.clinical_targets)
         else:
@@ -151,15 +210,21 @@ class RCRTuner(BoundaryConditionTuner):
             if self.convert_to_cm:
                 pa_config.convert_to_cm()
 
-        if self.rescale_inflow:
-            scale = ((len(lpa_info.values()) + len(rpa_info.values())) // 2)
-            pa_config.bcs['INFLOW'].Q = [q / scale for q in pa_config.bcs['INFLOW'].Q]
+        pa_config.initialize_resistance_bcs()
+        self._set_rcr_split(pa_config.bcs["LPA_BC"])
+        self._set_rcr_split(pa_config.bcs["RPA_BC"])
+        self._tuned_cardiac_output = self._resolve_expected_snapshot_cardiac_output(pa_config.bcs["INFLOW"])
 
-        pa_config.initialize_resistance_bcs() # will recognize inflow and create RCR BCs
+        if self.rescale_inflow:
+            current_mean_flow = self._compute_boundary_condition_mean_flow(pa_config.bcs["INFLOW"])
+            if not np.isfinite(current_mean_flow) or current_mean_flow == 0.0:
+                raise ValueError(f"invalid inflow mean flow for rescaling: {current_mean_flow}")
+            scale_factor = self._tuned_cardiac_output / current_mean_flow
+            pa_config.bcs['INFLOW'].Q = [q * scale_factor for q in pa_config.bcs['INFLOW'].Q]
+
         self._evaluation = 0
         self._initialize_log()
 
-        # --- Objective Function ---
         def _apply_params(params):
             params = self.tune_space.vector_to_param_dict(params)
             pa_config.bcs["LPA_BC"].R = params["R_LPA"]
@@ -168,7 +233,6 @@ class RCRTuner(BoundaryConditionTuner):
             pa_config.bcs["RPA_BC"].C = params["C_RPA"]
 
         def loss_fn(params):
-            # R_LPA, C_LPA, R_RPA, C_RPA
             self._evaluation += 1
             evaluation = self._evaluation
             _apply_params(params)
@@ -207,10 +271,6 @@ class RCRTuner(BoundaryConditionTuner):
 
             return total_loss
 
-        # --- Optimization ---
-        # Differential Evolution uses bounds directly instead of a single
-        # starting point. Keep workers=1 because loss_fn mutates pa_config
-        # and writes fixed filenames during each evaluation.
         _, bounds = self.tune_space.pack_init_and_bounds()
 
         result = differential_evolution(

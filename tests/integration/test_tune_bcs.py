@@ -1620,7 +1620,7 @@ def test_rcr_tuner_tune_runs_with_stubbed_pa_config(monkeypatch, tmp_path):
 
     assert instance.init_called
     assert instance.sim_calls == 2
-    assert instance.bcs["INFLOW"].Q == [5.0, 5.0]
+    assert instance.bcs["INFLOW"].Q == [10.0, 10.0]
     assert instance.last_plot is None
 
     diff = np.abs(np.array([31.0, 16.0, 23.0]) - np.array(clinical_targets.mpa_p)) / clinical_targets.mpa_p
@@ -1700,6 +1700,70 @@ def test_assign_rcr_bcs_matches_caps_to_bc_names_instead_of_order(monkeypatch):
     assert config_handler.bcs["RPA_BC"].R == pytest.approx(200.0)
     assert config_handler.bcs["LPA_BC"].C == pytest.approx(1.0e-5)
     assert config_handler.bcs["RPA_BC"].C == pytest.approx(2.0e-5)
+
+
+def test_assign_rcr_bcs_preserves_side_level_equivalent_r_and_c(monkeypatch):
+    monkeypatch.setattr(
+        assign_bcs_module,
+        "vtp_info",
+        lambda path, convert_to_cm, pulmonary: (
+            {"RPA_1.vtp": 1.0, "RPA_2.vtp": 3.0},
+            {"LPA_1.vtp": 1.0, "LPA_2.vtp": 1.0},
+            None,
+        ),
+    )
+
+    config_handler = SimpleNamespace(
+        bcs={
+            "INFLOW": BoundaryCondition.from_config(
+                {
+                    "bc_name": "INFLOW",
+                    "bc_type": "FLOW",
+                    "bc_values": {"Q": [5.0, 5.0], "t": [0.0, 1.0]},
+                }
+            ),
+            "LPA_1": BoundaryCondition.from_config(
+                {
+                    "bc_name": "LPA_1",
+                    "bc_type": "RESISTANCE",
+                    "bc_values": {"R": 1.0, "Pd": 12.0},
+                }
+            ),
+            "LPA_2": BoundaryCondition.from_config(
+                {
+                    "bc_name": "LPA_2",
+                    "bc_type": "RESISTANCE",
+                    "bc_values": {"R": 1.0, "Pd": 12.0},
+                }
+            ),
+            "RPA_1": BoundaryCondition.from_config(
+                {
+                    "bc_name": "RPA_1",
+                    "bc_type": "RESISTANCE",
+                    "bc_values": {"R": 1.0, "Pd": 12.0},
+                }
+            ),
+            "RPA_2": BoundaryCondition.from_config(
+                {
+                    "bc_name": "RPA_2",
+                    "bc_type": "RESISTANCE",
+                    "bc_values": {"R": 1.0, "Pd": 12.0},
+                }
+            ),
+        }
+    )
+
+    summary = assign_bcs_module.assign_rcr_bcs(
+        config_handler,
+        "mesh-surfaces",
+        12.0,
+        [120.0, 6.0e-5, 240.0, 8.0e-5],
+    )
+
+    assert summary["sides"]["lpa"]["R_eq"] == pytest.approx(120.0)
+    assert summary["sides"]["lpa"]["C_eq"] == pytest.approx(6.0e-5)
+    assert summary["sides"]["rpa"]["R_eq"] == pytest.approx(240.0)
+    assert summary["sides"]["rpa"]["C_eq"] == pytest.approx(8.0e-5)
 
 
 def test_assign_rcr_bcs_rejects_non_pulmonary_models():

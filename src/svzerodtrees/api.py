@@ -71,6 +71,35 @@ def _resolve_rcr_params(paths: PathsConfig, bcs: BCSConfig) -> list[float]:
     )
 
 
+def _resolve_bcs_convert_to_cm(bcs: BCSConfig, threed: ThreeDConfig | None) -> bool:
+    if getattr(bcs, "convert_to_cm", None) is not None:
+        return bool(bcs.convert_to_cm)
+    return bool(threed.convert_to_cm) if threed else False
+
+
+def _resolve_bcs_inflow_path(paths: PathsConfig, bcs: BCSConfig | None) -> str | None:
+    if bcs is not None and getattr(bcs, "inflow_path", None):
+        return bcs.inflow_path
+    return paths.inflow
+
+
+def _collect_bc_tuning_options(bcs: BCSConfig) -> Dict[str, Any]:
+    options: Dict[str, Any] = {}
+    for name in (
+        "solver",
+        "rescale_inflow",
+        "n_procs",
+        "tol",
+        "convert_to_cm",
+        "log_file",
+        "rcr_proximal_fraction",
+    ):
+        value = getattr(bcs, name, None)
+        if value is not None:
+            options[name] = value
+    return options
+
+
 class PipelineWorkflow:
     def __init__(self, config: BaseConfig):
         self.config = config
@@ -107,6 +136,9 @@ class PipelineWorkflow:
             sim_kwargs["compliance_model"] = bcs.compliance_model
             if bcs.tune_space is not None:
                 sim_kwargs["tune_space"] = bcs.tune_space
+            bc_tuning_options = _collect_bc_tuning_options(bcs)
+            if bc_tuning_options:
+                sim_kwargs["bc_tuning_options"] = bc_tuning_options
 
         if adaptation is not None:
             if is_dataclass(adaptation):
@@ -138,8 +170,9 @@ class PipelineWorkflow:
                     else vars(threed.execution)
                 )
 
-        if paths.inflow is not None:
-            sim_kwargs["inflow_path"] = paths.inflow
+        inflow_path = _resolve_bcs_inflow_path(paths, bcs)
+        if inflow_path is not None:
+            sim_kwargs["inflow_path"] = inflow_path
 
         sim = Simulation(**sim_kwargs)
         sim.run_pipeline(
@@ -178,13 +211,14 @@ class TuneBCsWorkflow:
         if paths.mesh_surfaces is None:
             raise ValueError("paths.mesh_surfaces is required for tune_bcs workflow")
 
-        convert_to_cm = threed.convert_to_cm if threed else False
+        convert_to_cm = _resolve_bcs_convert_to_cm(bcs, threed)
+        inflow_path = _resolve_bcs_inflow_path(paths, bcs)
 
         reduced_config = ConfigHandler.from_json(paths.zerod_config, is_pulmonary=bcs.is_pulmonary)
         targets = ClinicalTargets.from_csv(paths.clinical_targets)
 
-        if paths.inflow is not None:
-            reduced_config.set_inflow(Inflow.periodic(path=paths.inflow, name="INFLOW"))
+        if inflow_path is not None:
+            reduced_config.set_inflow(Inflow.periodic(path=inflow_path, name="INFLOW"))
 
         if bcs.type == "impedance":
             if bcs.tune_space is None:
@@ -194,14 +228,14 @@ class TuneBCsWorkflow:
                 paths.mesh_surfaces,
                 targets,
                 bcs.tune_space,
-                rescale_inflow=True,
+                rescale_inflow=(bool(getattr(bcs, "rescale_inflow", None)) if getattr(bcs, "rescale_inflow", None) is not None else True),
                 convert_to_cm=convert_to_cm,
                 compliance_model=bcs.compliance_model,
-                solver="Nelder-Mead",
+                solver=getattr(bcs, "solver", None) or "Nelder-Mead",
                 grid_search_init=True,
-                log_file=os.path.join(paths.root, "stree_impedance_optimization.log"),
-                n_procs=24,
-                inflow_path=paths.inflow,
+                log_file=getattr(bcs, "log_file", None) or os.path.join(paths.root, "stree_impedance_optimization.log"),
+                n_procs=(int(getattr(bcs, "n_procs", None)) if getattr(bcs, "n_procs", None) is not None else 24),
+                inflow_path=inflow_path,
             )
             tuner.tune(nm_iter=5)
             output_csv = os.path.join(paths.root, "optimized_params.csv")
@@ -213,11 +247,13 @@ class TuneBCsWorkflow:
                 paths.mesh_surfaces,
                 targets,
                 bcs.tune_space,
-                rescale_inflow=False,
+                rescale_inflow=(bool(getattr(bcs, "rescale_inflow", None)) if getattr(bcs, "rescale_inflow", None) is not None else True),
                 convert_to_cm=convert_to_cm,
-                log_file=os.path.join(paths.root, "rcr_optimization_history.csv"),
-                n_procs=24,
-                inflow_path=paths.inflow,
+                log_file=getattr(bcs, "log_file", None) or os.path.join(paths.root, "rcr_optimization_history.csv"),
+                n_procs=(int(getattr(bcs, "n_procs", None)) if getattr(bcs, "n_procs", None) is not None else 24),
+                tol=(float(getattr(bcs, "tol", None)) if getattr(bcs, "tol", None) is not None else 0.01),
+                solver=getattr(bcs, "solver", None) or "Differential-Evolution",
+                inflow_path=inflow_path,
             )
             result = tuner.tune()
             output_csv = os.path.join(paths.root, "optimized_rcr_params.csv")
@@ -267,7 +303,7 @@ class ConstructTreesWorkflow:
         if paths.mesh_surfaces is None:
             raise ValueError("paths.mesh_surfaces is required for construct_trees workflow")
 
-        convert_to_cm = threed.convert_to_cm if threed else False
+        convert_to_cm = _resolve_bcs_convert_to_cm(bcs, threed)
 
         config_handler = ConfigHandler.from_json(paths.zerod_config, is_pulmonary=bcs.is_pulmonary)
         targets = ClinicalTargets.from_csv(paths.clinical_targets)
@@ -294,6 +330,7 @@ class ConstructTreesWorkflow:
                 _resolve_rcr_params(paths, bcs),
                 convert_to_cm=convert_to_cm,
                 is_pulmonary=bcs.is_pulmonary,
+                rp_proximal_fraction=(float(getattr(bcs, "rcr_proximal_fraction", None)) if getattr(bcs, "rcr_proximal_fraction", None) is not None else 0.1),
             )
         else:
             raise ValueError("bcs.type must be 'impedance' or 'rcr'")
