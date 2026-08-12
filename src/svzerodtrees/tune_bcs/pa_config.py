@@ -63,7 +63,7 @@ class PAConfig():
 
         self.simparams.number_of_cardiac_cycles = 5
 
-        self.simparams.output_all_cycles = True
+        self.simparams.output_all_cycles = False # True
 
         self.clinical_targets = clinical_targets
 
@@ -619,7 +619,7 @@ class PAConfig():
         if path is None:
             plt.show()
         else:
-            plt.savefig(path)
+            fig.savefig(path)
 
             plt.close(fig)
 
@@ -659,7 +659,8 @@ class PAConfig():
         if path is None:
             plt.show()
         else:
-            plt.savefig(path)
+            fig.savefig(path)
+            plt.close(fig)
 
 
     def optimize_rcrs_and_compare(self):

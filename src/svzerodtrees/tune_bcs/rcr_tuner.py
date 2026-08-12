@@ -131,12 +131,37 @@ class RCRTuner(BoundaryConditionTuner):
         bc.Rd = (1.0 - self.rp_proximal_fraction) * total
 
     def _compute_losses(self, pa_config, resolved):
-        weights = np.array([1.5, 1, 1.2]) if self.clinical_targets.mpa_p[1] >= self.clinical_targets.wedge_p else np.array([1, 0, 1])
-        pressure_loss = np.sum(np.dot(np.abs(np.array(pa_config.P_mpa) - np.array(self.clinical_targets.mpa_p)) / self.clinical_targets.mpa_p, weights))**2 * 100
-        flowsplit_loss = ((pa_config.rpa_split - self.clinical_targets.rpa_split) / self.clinical_targets.rpa_split)**2 * 100
-        capacitance_loss = self.capacitance_penalty(resolved["C_LPA"], resolved["C_RPA"])
+        weights = np.array([1.5, 1.0, 1.2]) if self.clinical_targets.mpa_p[1] >= self.clinical_targets.wedge_p else np.array([1,0,1])
+
+        relative_pressure_error = (
+            np.abs(np.array(pa_config.P_mpa) - np.array(self.clinical_targets.mpa_p))
+            / np.array(self.clinical_targets.mpa_p)
+        )
+
+        pressure_loss = 100 * np.sum(
+            weights * relative_pressure_error**2
+        )
+
+        flowsplit_loss = (
+            (pa_config.rpa_split - self.clinical_targets.rpa_split)
+            / self.clinical_targets.rpa_split
+        )**2 * 100
+
+        capacitance_loss = self.capacitance_penalty(
+            resolved["C_LPA"],
+            resolved["C_RPA"]
+        )
+
         total_loss = pressure_loss + flowsplit_loss + capacitance_loss
         return pressure_loss, flowsplit_loss, capacitance_loss, total_loss
+
+    #def _compute_losses(self, pa_config, resolved):
+    #    weights = np.array([1.5, 1, 1.2]) if self.clinical_targets.mpa_p[1] >= self.clinical_targets.wedge_p else np.array([1, 0, 1])
+    #    pressure_loss = np.sum(np.dot(np.abs(np.array(pa_config.P_mpa) - np.array(self.clinical_targets.mpa_p)) / self.clinical_targets.mpa_p, weights))**2 * 100
+    #    flowsplit_loss = ((pa_config.rpa_split - self.clinical_targets.rpa_split) / self.clinical_targets.rpa_split)**2 * 100
+    #    capacitance_loss = self.capacitance_penalty(resolved["C_LPA"], resolved["C_RPA"])
+    #    total_loss = pressure_loss + flowsplit_loss + capacitance_loss
+    #    return pressure_loss, flowsplit_loss, capacitance_loss, total_loss
 
     def _append_log_row(self, *, evaluation, event, status, params, pa_config=None, error="", pressure_loss=None, flow_split_loss=None, capacitance_loss=None, total_loss=None):
         if not self.log_file:
@@ -241,7 +266,7 @@ class RCRTuner(BoundaryConditionTuner):
             try:
                 self._write_snapshot_json(pa_config, 'pa_config_test_tuning.json')
                 pa_config.simulate()
-                print(f'pa config SIMULATED, rpa split: {pa_config.rpa_split}, p_mpa = {pa_config.P_mpa}\n params: {params}')
+                #print(f'pa config SIMULATED, rpa split: {pa_config.rpa_split}, p_mpa = {pa_config.P_mpa}\n params: {params}')
                 pa_config.plot_mpa(path='figures/pa_config_plot.png')
                 pa_config.plot_outlets(path='figures/pa_config_outlets_plot.png')
             except Exception as exc:
@@ -267,7 +292,7 @@ class RCRTuner(BoundaryConditionTuner):
                 total_loss=total_loss,
             )
 
-            print(f'\n***PRESSURE LOSS: {pressure_loss}, FS LOSS: {flowsplit_loss}, TOTAL LOSS: {total_loss} ***\n')
+            #print(f'\n***PRESSURE LOSS: {pressure_loss}, FS LOSS: {flowsplit_loss}, TOTAL LOSS: {total_loss} ***\n')
 
             return total_loss
 
@@ -277,8 +302,8 @@ class RCRTuner(BoundaryConditionTuner):
             loss_fn,
             bounds=bounds,
             strategy="best1bin",
-            maxiter=12,
-            popsize=6,
+            maxiter=50,
+            popsize=10,
             tol=self.tol,
             mutation=(0.5, 1.0),
             recombination=0.7,

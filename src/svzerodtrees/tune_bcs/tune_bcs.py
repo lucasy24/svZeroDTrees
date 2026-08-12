@@ -113,7 +113,7 @@ def optimize_impedance_bcs(config_handler, mesh_surfaces_path, clinical_targets,
             try:
                 pa_config.simulate()
 
-                print(f'pa config SIMULATED, rpa split: {pa_config.rpa_split}, p_mpa = {pa_config.P_mpa}\n params: {params}')
+                #print(f'pa config SIMULATED, rpa split: {pa_config.rpa_split}, p_mpa = {pa_config.P_mpa}\n params: {params}')
 
                 pa_config.plot_mpa(path='figures/pa_config_plot.png')
 
@@ -142,7 +142,7 @@ def optimize_impedance_bcs(config_handler, mesh_surfaces_path, clinical_targets,
             f.write(f'lpa,{k1_l},{k2_l},{k3_l},{lrr_l},{lpa_mean_dia},{loss},{1 - pa_config.rpa_split},[{pa_config.P_mpa[0]} {pa_config.P_mpa[1]} {pa_config.P_mpa[2]}]\n')
             f.write(f'rpa,{k1_r},{k2_r},{k3_r},{lrr_r},{rpa_mean_dia},{loss},{pa_config.rpa_split},[{pa_config.P_mpa[0]} {pa_config.P_mpa[1]} {pa_config.P_mpa[2]}]\n')
         
-        print(f'\n***PRESSURE LOSS: {pressure_loss}, FS LOSS: {flowsplit_loss}, TOTAL LOSS: {loss} ***\n')
+        #print(f'\n***PRESSURE LOSS: {pressure_loss}, FS LOSS: {flowsplit_loss}, TOTAL LOSS: {loss} ***\n')
 
         if grid_search:
             return pressure_loss, flowsplit_loss, loss
